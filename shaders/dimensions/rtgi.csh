@@ -117,14 +117,16 @@ bool rtgiReproject(
 }
 
 vec4 rtgiGatherHistory(RtgiHistoryFootprint footprint, ivec2 tileSize, bool evenFrame, vec3 normal, bool samplesWorldSky,
-	bool sourceLighting, out ivec2 nearestTile, out float nearestWeight, out float count) {
+	bool sourceLighting, out ivec2 nearestTile, out float nearestWeight, out float count, out vec3 moments) {
 	int stride = rtgiSampleStride();
 	ivec2 base = ivec2(floor((footprint.pixel - (float(stride / 2) + 0.5)) / float(stride)));
 	vec4 lighting = vec4(0.0);
 	float weightSum = 0.0;
 	nearestTile = ivec2(0);
 	count = 0.0;
+	moments = vec3(0.0);
 	nearestWeight = 0.0;
+	ivec2 historySize = imageSize(rtgiHistory);
 	for (int y = 0; y < 2; ++y) {
 		for (int x = 0; x < 2; ++x) {
 			ivec2 tile = base + ivec2(x, y);
@@ -132,20 +134,23 @@ vec4 rtgiGatherHistory(RtgiHistoryFootprint footprint, ivec2 tileSize, bool even
 			vec4 geometry;
 			float weight = rtgiHistorySurface(tile, evenFrame, normal, footprint, geometry);
 			if (weight <= 0.0) continue;
+			if (!sourceLighting && (geometry.z < 0.0) != samplesWorldSky) continue;
 			if (weight > nearestWeight) {
 				nearestTile = tile;
 				nearestWeight = weight;
 			}
-			if (!sourceLighting && (geometry.z < 0.0) != samplesWorldSky) continue;
 			vec4 value = sourceLighting ? imageLoad(rtgiLight, tile)
-				: imageLoad(rtgiHistory, rtgiHistoryPixel(tile, !evenFrame, imageSize(rtgiHistory)));
+				: imageLoad(rtgiHistory, rtgiDiffuseHistoryPixel(tile, !evenFrame, false, historySize));
 			if (sourceLighting && value.a <= 0.0) continue;
+			if (!sourceLighting)
+				moments += imageLoad(rtgiHistory, rtgiDiffuseHistoryPixel(tile, !evenFrame, true, historySize)).xyz * weight;
 			lighting += value * weight;
 			count += abs(geometry.z) * weight;
 			weightSum += weight;
 		}
 	}
 	count = count / max(1e-5, weightSum) * smoothstep(0.01, 0.30, weightSum);
+	moments /= max(1e-5, weightSum);
 	return lighting / max(1e-5, weightSum);
 }
 
@@ -376,10 +381,12 @@ bool rtgiTrace(
 	return false;
 }
 
-void rtgiStoreTile(ivec2 tile, bool evenFrame, vec4 surface, vec4 lighting) {
+void rtgiStoreTile(ivec2 tile, bool evenFrame, vec4 surface, vec4 lighting, vec3 moments) {
 	if (evenFrame) imageStore(rtgiSurface0, tile, surface);
 	else imageStore(rtgiSurface1, tile, surface);
-	imageStore(rtgiHistory, rtgiHistoryPixel(tile, evenFrame, imageSize(rtgiHistory)), lighting);
+	ivec2 historySize = imageSize(rtgiHistory);
+	imageStore(rtgiHistory, rtgiDiffuseHistoryPixel(tile, evenFrame, false, historySize), lighting);
+	imageStore(rtgiHistory, rtgiDiffuseHistoryPixel(tile, evenFrame, true, historySize), vec4(moments, 0.0));
 }
 
 void main() {
@@ -394,7 +401,7 @@ void main() {
 	vec2 jitter = rtgiJitterPixels();
 	RtgiSurface surface;
 	if (isEyeInWater != 0 || !rtgiReadSurface(pixel, texelFetch(depthtex1, pixel, 0).r, 1.0 / viewport, jitter, surface)) {
-		rtgiStoreTile(tile, evenFrame, vec4(0.0), vec4(0.0));
+		rtgiStoreTile(tile, evenFrame, vec4(0.0), vec4(0.0), vec3(0.0));
 		#ifdef ECLIPSE_RTGI_SOFT_SHADOWS
 			rtgiStoreDirect(tile, evenFrame, uvec4(0u));
 		#endif
@@ -415,6 +422,7 @@ void main() {
 	#endif
 
 	vec4 previousLighting = vec4(0.0);
+	vec3 previousMoments = vec3(0.0);
 	float sampleCount = 1.0;
 	RtgiHistoryFootprint footprint;
 	bool useHistory = historyAvailable && rtgiReproject(surface, viewport, footprint);
@@ -424,7 +432,7 @@ void main() {
 		screenMotion = length(vec2(pixel) + 0.5 - jitter - footprint.pixel + rtgiPreviousJitter);
 		float historyCount;
 		previousLighting = rtgiGatherHistory(footprint, tileSize, evenFrame, historyNormal, samplesWorldSky,
-			false, historyTile, historyWeight, historyCount);
+			false, historyTile, historyWeight, historyCount, previousMoments);
 		sampleCount += min(historyCount, mix(31.0, 8.0, smoothstep(1.0, 12.0, screenMotion)));
 	}
 	bool reuse = rtgiSampleStride() >= 4 && samplesWorldSky && sampleCount > 10.0 && historyWeight > 0.46 && screenMotion < 1.25
@@ -433,11 +441,11 @@ void main() {
 		rtgiSampleDirect(tile, evenFrame, position, surface, historyWeight > 0.06, historyTile, screenMotion, reuse);
 	#endif
 
-	if (reuse) {
+	if (reuse && rtgiTemporalVariance(previousMoments.xy, sampleCount - 1.0) < 0.06) {
 		// Converged neighboring tiles take turns refreshing. Disocclusions
 		// and fast motion still get a fresh ray every frame.
 		vec4 geometry = vec4(rtgiEncodeNormal(historyNormal), -(sampleCount - 1.0), -surface.viewPosition.z);
-		rtgiStoreTile(tile, evenFrame, geometry, previousLighting);
+		rtgiStoreTile(tile, evenFrame, geometry, previousLighting, previousMoments);
 		return;
 	}
 
@@ -481,6 +489,7 @@ void main() {
 	vec4 sampleLighting = vec4(0.0);
 	bool needsScreen = true;
 	bool sampledSurfaceLight = false;
+	float sampleDistance = 0.0;
 	#ifdef ECLIPSE_RTGI_WORLD
 		if (samplesWorldSky) {
 			// A shading normal can send a sample below the actual block face.
@@ -495,6 +504,7 @@ void main() {
 			int worldResult = rtgiWorldBounce(position, surface.flatNormal, direction, surface.skylight, false,
 				sampleLighting, voxelHit, transmission, voxelDirect, rangeWeight);
 			needsScreen = worldResult == rtgiRayUnknown;
+			if (worldResult == rtgiRayHit) sampleDistance = voxelHit.distance;
 			sampledSurfaceLight = worldResult == rtgiRayHit && !rtgiSolidEmitter(voxelHit.blockId);
 			// Dim diffuse sources often carry the strongest color in a shadow.
 			// The screen lookup validates the hit face and history itself.
@@ -510,16 +520,19 @@ void main() {
 		bool hasScreenLight = false;
 		if (rtgiTrace(surface, direction, pixel, renderSize, viewport, jitter, hit, hitDistance)) {
 			sampleLighting.a = 1.0 - smoothstep(0.16, 2.0, hitDistance);
+			sampleDistance = hitDistance;
 			RtgiHistoryFootprint hitHistory;
 			if (historyAvailable && rtgiReproject(hit, viewport, hitHistory)) {
 				float unusedWeight, unusedCount;
+				ivec2 sourceTile;
+				vec3 unusedMoments;
 				#ifdef ECLIPSE_RTGI_WORLD
 					vec3 hitNormal = hit.flatNormal;
 				#else
 					vec3 hitNormal = hit.worldNormal;
 				#endif
 				vec4 direct = rtgiGatherHistory(hitHistory, tileSize, evenFrame, hitNormal, false,
-					true, historyTile, unusedWeight, unusedCount);
+					true, sourceTile, unusedWeight, unusedCount, unusedMoments);
 				hasScreenLight = direct.a > 0.0;
 				if (hasScreenLight) {
 					sampleLighting.rgb = max(direct.rgb, vec3(0.0));
@@ -567,6 +580,15 @@ void main() {
 		}
 	#endif
 
+	float logLuma = rtgiLogLuminance(sampleLighting.rgb);
+	vec3 moments = vec3(logLuma, logLuma * logLuma, min(sampleDistance * (1.0 / 16.0), 1.0));
+	// In motion, a dim observation after a stable bright history calls for
+	// quicker refresh. An isolated bright sample still uses the full history.
+	if (sampleCount > 4.0 && screenMotion > 1.0) {
+		float sigma = sqrt(max(previousMoments.y - previousMoments.x * previousMoments.x, 0.0));
+		float change = previousMoments.x - logLuma - 2.0 * sigma;
+		sampleCount = mix(sampleCount, 4.0, smoothstep(0.35, 1.0, change) * smoothstep(1.0, 5.0, screenMotion));
+	}
 	// Store traced sky coverage in the sign of the temporal sample count.
 	vec4 geometry = vec4(rtgiEncodeNormal(historyNormal), samplesWorldSky ? -sampleCount : sampleCount, -surface.viewPosition.z);
 	// Keep contact occlusion responsive when nearby geometry changes.
@@ -574,7 +596,7 @@ void main() {
 	// A proposal below the geometric face carries no contact observation.
 	if (guidedProposal && proposalWeight <= 0.0) sampleWeight.y = 0.0;
 	vec4 lighting = mix(previousLighting, sampleLighting, sampleWeight.xxxy);
-	rtgiStoreTile(tile, evenFrame, geometry, lighting);
+	rtgiStoreTile(tile, evenFrame, geometry, lighting, mix(previousMoments, moments, sampleWeight.x));
 }
 
 #else

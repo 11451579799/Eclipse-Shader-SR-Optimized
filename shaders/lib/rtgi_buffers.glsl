@@ -10,6 +10,24 @@ ivec2 rtgiHistoryPixel(ivec2 tile, bool evenFrame, ivec2 extent) {
 	return tile + ivec2(0, evenFrame ? 0 : extent.y / 2);
 }
 
+// The diffuse atlas has two radiance banks followed by two statistics banks.
+ivec2 rtgiDiffuseHistoryPixel(ivec2 tile, bool evenFrame, bool moments, ivec2 extent) {
+	int bank = int(!evenFrame) + 2 * int(moments);
+	return tile + ivec2(0, bank * (extent.y / 4));
+}
+
+float rtgiLuminance(vec3 radiance) {
+	return dot(max(radiance, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+}
+
+float rtgiLogLuminance(vec3 radiance) {
+	return log2(1.0 + 16.0 * rtgiLuminance(radiance));
+}
+
+float rtgiTemporalVariance(vec2 moments, float sampleCount) {
+	return max(moments.y - moments.x * moments.x, 0.0) / max(sampleCount, 1.0);
+}
+
 #ifdef ECLIPSE_RTGI_SOFT_SHADOWS
 	vec4 rtgiUnpackDirect(uvec4 sampleData) {
 		return vec4(unpackHalf2x16(sampleData.x), unpackHalf2x16(sampleData.y));

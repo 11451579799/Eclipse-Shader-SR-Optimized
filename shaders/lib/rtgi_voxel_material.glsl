@@ -20,7 +20,7 @@ ivec3 rtgiMaterialFace(ivec3 cell, vec3 normal) {
 #ifdef RENDER_SHADOW
 	layout(r32ui) uniform uimage3D rtgiVoxelAlbedo;
 	uniform sampler2D gtexture;
-	#ifdef RTGI_REFLECTIONS
+	#ifdef ECLIPSE_RTGI_WORLD
 		uniform sampler2D specular;
 	#endif
 
@@ -40,7 +40,7 @@ ivec3 rtgiMaterialFace(ivec3 cell, vec3 normal) {
 		#endif
 		uint color = packUnorm4x8(vec4(albedo, sky));
 		imageAtomicMax(rtgiVoxelAlbedo, rtgiMaterialFace(cell, normal), color);
-		#ifdef RTGI_REFLECTIONS
+		#ifdef ECLIPSE_RTGI_WORLD
 			vec2 pbr = textureLod(specular, mc_midTexCoord.xy, 0.0).rg;
 			#ifdef MIRROR_IRON
 				if (blockId == 504u) pbr = vec2(1.0);
@@ -62,7 +62,7 @@ ivec3 rtgiMaterialFace(ivec3 cell, vec3 normal) {
 		return texelFetch(texRtgiVoxelAlbedo, rtgiMaterialFace(cell, normal), 0).r;
 	}
 
-	#ifdef RTGI_REFLECTIONS
+	#ifdef ECLIPSE_RTGI_WORLD
 		vec2 rtgiVoxelSpecularAt(ivec3 voxel) {
 			ivec3 cell = rtgiMaterialCell(voxel);
 			if (!rtgiMaterialContains(cell)) return vec2(0.0);

@@ -150,6 +150,21 @@
 			|| (id >= BLOCK_GATE_CLOSED_NS && id <= BLOCK_GATE_OPEN_EW);
 	}
 
+	float rtgiSunContactVisibility(vec3 playerPosition, vec3 normal, vec3 direction) {
+		vec3 position = playerPosition + rtgiVoxelOffset();
+		ivec3 receiver;
+		uint blockId;
+		if (!rtgiVoxelReceiver(position, normal, receiver, blockId)) return 1.0;
+		RtgiVoxelHit hit;
+		vec3 transmission;
+		vec3 origin = position + normal * (2.0 * rtgiRayBias);
+		// Long-range and non-voxel occluders are handled by the shadow map.
+		const float maxDistance = 7.0;
+		if (rtgiTraceVoxels(origin, direction, maxDistance, receiver, hit, transmission) != rtgiRayHit)
+			return 1.0;
+		return smoothstep(maxDistance - 2.0, maxDistance, hit.distance);
+	}
+
 	vec3 rtgiDirectIrradiance(vec3 surface, vec3 normal) {
 		vec3 light = vec3(0.0);
 		#if defined CUSTOM_MOON_ROTATION && LIGHTNING_SHADOWS > 0
@@ -219,7 +234,7 @@
 		return rtgiWorldBounce(position, flatNormal, direction, skylight, true, lighting, hit, transmission, directRadiance, rangeWeight);
 	}
 
-	#if defined RTGI_REFLECTIONS && !defined ECLIPSE_RTGI_TRACE
+	#ifndef ECLIPSE_RTGI_TRACE
 		float rtgiTraceReflection(vec3 playerPosition, vec3 flatNormal, vec3 direction, float roughness,
 			out RtgiVoxelHit hit, out vec3 hitPosition, out vec3 transmission) {
 			if (dot(flatNormal, direction) <= 0.0) return 0.0;

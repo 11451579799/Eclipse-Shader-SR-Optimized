@@ -244,7 +244,7 @@ vec3 decode (vec2 encn){
     return clamp(normalize(n.xyz),-1.0,1.0);
 }
 
-#if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD && defined RTGI_REFLECTIONS
+#if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD
 vec3 rtgiFilterReflection(vec3 playerPosition, vec4 material, vec3 normal, float depth, vec3 currentReflection) {
   ivec2 extent = rtgiRenderSize();
   if (rtgiPreviousFrame + 1 != frameCounter || any(notEqual(rtgiPreviousRenderSize, extent))) return currentReflection;
@@ -527,7 +527,7 @@ void main() {
         const bool isShaderGrass = false;
       #endif
 
-      #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD && defined RTGI_REFLECTIONS
+      #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD
         vec2 surfaceUV = (gl_FragCoord.xy - rtgiJitterPixels()) / rtgiViewportSize();
       #else
         vec2 surfaceUV = texcoord / RENDER_SCALE;
@@ -591,7 +591,7 @@ void main() {
 
       vec3 denoisedReflections = currentFrame.rgb;
 
-      #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD && defined RTGI_REFLECTIONS
+      #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD
         // Negative depth marks geometry without reusable reflection history.
         // SSR still uses the absolute depth to validate the hit.
         bool historyReceiver = z > 0.0 && z < 1.0 && alpha < 0.9999 && !hand && !entities && !opaqueParticles
@@ -619,11 +619,11 @@ void main() {
 
       #if defined OVERWORLD_SHADER && SUN_SPECULAR_MULT > 0
         float sunRoughness = roughness;
-        #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD && defined RTGI_REFLECTIONS
+        #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD
           if (historyReceiver) sunRoughness = max(roughness, 0.05);
         #endif
         vec3 sunlightLobe = GGX(normal, -NplayerPos, WsunVec, sunRoughness, reflectance, metalAlbedoTint);
-        #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD && defined RTGI_REFLECTIONS
+        #if defined ECLIPSE_RTGI_ACTIVE && defined ECLIPSE_RTGI_WORLD
           if (historyReceiver) sunlightLobe /= 1.0 + max(sunlightLobe.r, max(sunlightLobe.g, sunlightLobe.b)) * 0.25;
         #endif
         vec3 lightSourceReflection = SUN_SPECULAR_MULT * texture(colortex15, texcoord).rgb * sunlightLobe;

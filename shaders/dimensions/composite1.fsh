@@ -202,11 +202,9 @@ float convertHandDepth_2(in float depth, bool hand) {
 }
 
 #include "/lib/projections.glsl"
-#ifdef ECLIPSE_RTGI_OVERWORLD
-	#include "/lib/rtgi_buffers.glsl"
-	#ifdef ECLIPSE_RTGI_ACTIVE
-		#include "/lib/rtgi_composite.glsl"
-	#endif
+#include "/lib/rtgi_buffers.glsl"
+#ifdef ECLIPSE_RTGI_ACTIVE
+	#include "/lib/rtgi_composite.glsl"
 #endif
 #include "/lib/DistantHorizons_projections.glsl"
 #include "/lib/color_transforms.glsl"
@@ -239,7 +237,7 @@ float convertHandDepth_2(in float depth, bool hand) {
 	#ifdef ECLIPSE_RTGI_BLOCK_SHADOWS
 		#define ECLIPSE_RTGI_SHADOW_LPV
 	#endif
-	#ifdef RTGI_REFLECTIONS
+	#ifdef ECLIPSE_RTGI_WORLD
 		#define ECLIPSE_RTGI_REFLECTIONS
 	#endif
 #endif
@@ -1507,6 +1505,13 @@ void main() {
 		#if LIGHTLEAKFIX_MODE == 2
 			if(!eyeInWater) shadowColor *= lightLeakFix; // light leak fix
 		#endif
+		#ifdef ECLIPSE_RTGI_WORLD
+			if (rtgiWeight > 0.0 && flatNormNdotL > 0.0 && dot(shadowColor, vec3(1.0)) > 0.01) {
+				vec3 receiverPosition = (gbufferModelViewInverse * vec4(viewPos, 1.0)).xyz;
+				float visibility = rtgiSunContactVisibility(receiverPosition, FlatNormals, WsunVec);
+				shadowColor *= mix(1.0, visibility, rtgiWeight);
+			}
+		#endif
 		
 	////////////////////////////////	SUN SSS		////////////////////////////////
 		#if SSS_TYPE != 0
@@ -1592,6 +1597,25 @@ void main() {
 	/////////////////////////////	INDIRECT LIGHTING 	/////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////
 
+		#ifdef ECLIPSE_RTGI_ACTIVE
+			#ifdef ECLIPSE_RTGI_WORLD
+				float worldSkyWeight = 0.0;
+				vec3 rtgiNormal = FlatNormals;
+			#else
+				vec3 rtgiNormal = normal;
+			#endif
+			if (rtgiWeight > 0.0) {
+				rtgiSample = rtgiUpsample(rtgiPixel, rtgiSize, rtgiTiles, rtgiNormal, viewPos
+					#ifdef ECLIPSE_RTGI_WORLD
+						, worldSkyWeight
+					#endif
+					#ifdef ECLIPSE_RTGI_SOFT_SHADOWS
+						, rtgiDirectSample, rtgiDirectWeight
+					#endif
+				);
+			}
+		#endif
+
 		#if defined OVERWORLD_SHADER
 			float skylight = 1.0;
 			vec3 ambientFloor = MinimumLightColor;
@@ -1615,61 +1639,16 @@ void main() {
 				skylight = 1.0;
 			#endif
 			
-			#ifdef ECLIPSE_RTGI_ACTIVE
-				if (rtgiWeight > 0.0) {
-					#ifdef ECLIPSE_RTGI_WORLD
-						float worldSkyWeight;
-					#endif
-					#ifdef ECLIPSE_RTGI_WORLD
-						vec3 rtgiNormal = FlatNormals;
-					#else
-						vec3 rtgiNormal = normal;
-					#endif
-					rtgiSample = rtgiUpsample(rtgiPixel, rtgiSize, rtgiTiles, rtgiNormal, viewPos
-						#ifdef ECLIPSE_RTGI_WORLD
-							, worldSkyWeight
-						#endif
-						#ifdef ECLIPSE_RTGI_SOFT_SHADOWS
-							, rtgiDirectSample, rtgiDirectWeight
-						#endif
-					);
-					#ifdef ECLIPSE_RTGI_WORLD
-						if (SpecularTex.g <= 229.5 / 255.0) {
-							float shelter = 1.0 - smoothstep(0.10, 0.72, lightmap.y);
-							float skyReplacement = worldSkyWeight * rtgiWeight
-								* min(RTGI_STRENGTH * mix(1.0, 1.25, shelter), 1.0);
-							skylight *= 1.0 - skyReplacement;
-							// The minimum light is a fallback where world transport has
-							// incomplete coverage. Preserve the night-vision contribution.
-							ambientFloor *= 1.0 - shelter * skyReplacement * (1.0 - nightVision);
-						}
-					#endif
+			#ifdef ECLIPSE_RTGI_WORLD
+				if (SpecularTex.g <= 229.5 / 255.0) {
+					float shelter = 1.0 - smoothstep(0.10, 0.72, lightmap.y);
+					float coverage = worldSkyWeight * rtgiWeight;
+					skylight *= 1.0 - coverage;
+					ambientFloor *= 1.0 - shelter * coverage * (1.0 - nightVision);
 				}
 			#endif
 			Indirect_lighting += doIndirectLighting(AmbientLightColor * skylight, ambientFloor, lightmap.y);
 
-			#if defined PH_ENABLE_GI && defined PHOTONICS && defined ENABLE_PHOTONICS_GI
-				#if defined DISTANT_HORIZONS || defined VOXY
-					float photonicsFalloff = smoothstep(min(far, 128.0), min(0.9*far, 114.0), viewDist);
-				#else
-					float photonicsFalloff = smoothstep(128.0, 114.0, viewDist);
-				#endif
-
-				vec3 gi_color = texture(colortex15, texcoord).xyz*2.0*PHOTONICS_INDIRECT_BRIGHTNESS* skylight;
-				gi_color += mix(MinimumLightColor * (MIN_LIGHT_AMOUNT * 0.004 + nightVision*0.02), MinimumLightColor * (MIN_LIGHT_AMOUNT_INSIDE * 0.004 + nightVision*0.02), 1.0-lightmap.y);
-
-				Indirect_lighting = mix(Indirect_lighting, gi_color, photonicsFalloff);
-				#ifdef ECLIPSE_RTGI_ACTIVE
-					rtgiWeight *= 1.0 - photonicsFalloff;
-				#endif
-			#endif
-
-			#ifdef ECLIPSE_RTGI_ACTIVE
-				if (rtgiWeight > 0.0) {
-					// Contact only attenuates ambient sky light. Lamps and direct sun are added separately.
-					Indirect_lighting *= 1.0 - rtgiSample.a * RTGI_CONTACT_STRENGTH * rtgiWeight;
-				}
-			#endif
 		#endif
 
 		#ifdef NETHER_SHADER
@@ -1712,6 +1691,11 @@ void main() {
 			const vec3 lpvPos = vec3(0.0);
 		#endif
 		
+		#ifdef ECLIPSE_RTGI_ACTIVE
+			// Apply traced contact to ambient illumination before adding direct lights.
+			Indirect_lighting *= 1.0 - rtgiSample.a * RTGI_CONTACT_STRENGTH * rtgiWeight;
+		#endif
+
 		#ifdef ECLIPSE_RTGI_SHADOW_LPV
 			vec4 tracedBlockLight = vec4(0.0);
 			if (rtgiReceiver) {
@@ -1762,6 +1746,9 @@ void main() {
 
 			float vanillaAO_curve = pow(1.0 - vanilla_AO*vanilla_AO,5.0);
 			float SSAO_curve = pow(SSAO_SSS.x,4.0);
+			#ifdef ECLIPSE_RTGI_ACTIVE
+				SSAO_curve = mix(SSAO_curve, 1.0, rtgiWeight);
+			#endif
 
 			// use the min of vanilla ao so they dont overdarken eachother
 			// AO = vec3( min(vanillaAO_curve, SSAO_curve) );
@@ -1781,15 +1768,6 @@ void main() {
 			Indirect_lighting *= AO;
 		#endif
 
-		// RTAO and/or SSGI
-		#if indirect_effect == SSRT_AO || indirect_effect == SSRT_AO_GI
-			#ifdef ECLIPSE_RTGI_ACTIVE
-				float legacyBounce = 1.0 - rtgiWeight;
-			#else
-				const float legacyBounce = 1.0;
-			#endif
-			if(!hand) Indirect_lighting = ApplySSRT(Indirect_lighting, blockLightColor, MinimumLightColor, viewPos, normal, vec3(bnoise, noise_2), lightmap.y, isGrass, isDHrange, legacyBounce);
-		#endif
 
 
 

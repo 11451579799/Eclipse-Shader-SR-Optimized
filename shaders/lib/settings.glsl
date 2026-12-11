@@ -1,5 +1,8 @@
 #define SHADER_VERSION_LABEL 482 // [482]
 
+// This edition owns the lighting pipeline. Keep external Photon mod hooks disabled.
+#undef PHOTONICS
+
 #define saturate(x) clamp(x,0.0,1.0)
 
 ////////////////////////////////////////
@@ -119,12 +122,8 @@ const float WATER_SIM_FRAMETIME = 1.0/float(WATER_SIM_FRAMERATE);
 #define SSRT_AO 4
 #define SSRT_AO_GI 5
 
-#define indirect_effect SSAO_FILTERED // [VANILLA_AO SSAO_FILTERED SSAO_HQ GTAO SSRT_AO SSRT_AO_GI]
-#define RTGI
-#define RTGI_BLOCK_SHADOWS
-#define RTGI_SOFT_SHADOWS
-#define RTGI_REFLECTIONS
-#define RTGI_STRENGTH 0.8 // [0.0 0.25 0.5 0.65 0.8 1.0 1.25]
+#define indirect_effect SSAO_FILTERED
+#define RTGI_STRENGTH 0.8 // [0.25 0.5 0.65 0.8 1.0 1.25]
 #define RTGI_CONTACT_STRENGTH 0.20 // [0.0 0.10 0.20 0.30 0.40]
 #define RTGI_STEPS 8 // [8 12 16]
 
@@ -165,7 +164,7 @@ const float entityShadowDistanceMul = 0.25; // [0.01 0.02 0.03 0.04 0.05 0.10 0.
 #define LIGHTNING_SHADOWS 1 // [0 1 2]
 #define CUSTOM_SHADOWS_QUALITY 1 // [0 1 2]
 
-#define SCREENSPACE_CONTACT_SHADOWS 2 // [0 1 2]
+#define SCREENSPACE_CONTACT_SHADOWS 0
 #define Variable_Penumbra_Shadows
 #define VPS_Search_Samples 4 // [4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32]
 #define Min_Shadow_Filter_Radius 4.0 // [0.0 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0 13.0 14.0 15.0 16.0 17.0 18.0 19.0 20.0 21.0 22.0 23.0 24.0 25.0 26.0 27.0 28.0 29.0 30.0 31.0 32.0 33.0 34.0 35.0 36.0 37.0 38.0 39.0 40.0 41.0 42.0 43.0 44.0 45.0 46.0 47.0 48.0 49.0 50.0 51.0 52.0 53.0 54.0 55.0 56.0 57.0 58.0 59.0 60.0 61.0 62.0 63.0 64.0 65.0 66.0 67.0 68.0 69.0 70.0 71.0 72.0 73.0 74.0 75.0 76.0 77.0 78.0 79.0 80.0 81.0 82.0 83.0 84.0 85.0 86.0 87.0 88.0 89.0 90.0 91.0 92.0 93.0 94.0 95.0 96.0 97.0 98.0 99.0 100.0 101.0 102.0 103.0 104.0 105.0 106.0 107.0 108.0 109.0 110.0 111.0 112.0 113.0 114.0 115.0 116.0 117.0 118.0 119.0 ]
@@ -1039,7 +1038,6 @@ const vec3 aerochrome_color = mix(vec3(1.0, 0.0, 0.0), vec3(0.715, 0.303, 0.631)
 
 #define ENCHANT_GLINT_BRIGHTNESS 1.0 // [0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 4.0 5.0]
 
-// #define PLANET_CURVATURE
 #define CURVATURE_AMOUNT 1.0 // [-10.0 -9.0 -8.0 -7.0 -6.0 -5.0 -4.0 -3.0 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0]
 
 #if defined VOXY && defined PLANET_CURVATURE
@@ -1126,7 +1124,7 @@ const vec3 aerochrome_color = mix(vec3(1.0, 0.0, 0.0), vec3(0.715, 0.303, 0.631)
 // ----- FLOODFILL [LPV] SETTINGS ----- //
 ///////////////////////////////////////////
 
-#define LPV_ENABLED
+#define LPV_ENABLED 1
 #define LPV_SIZE 7 // [6 7 8]
 #define LPV_SATURATION 50 // [0 5 10 15 20 25 30 35 40 45 50 55 60 65 70 75 80 85 90 95 100 105 110 115 120 125 130 135 140 145 150 155 160 165 170 175 180 185 190 195 200]
 #define LPV_TINT_SATURATION 100 // [0 5 10 15 20 25 30 35 40 45 50 55 60 65 70 75 80 85 90 95 100 105 110 115 120 125 130 135 140 145 150 155 160 165 170 175 180 185 190 195 200]
@@ -1145,9 +1143,7 @@ const vec3 aerochrome_color = mix(vec3(1.0, 0.0, 0.0), vec3(0.715, 0.303, 0.631)
 // Fix for making nether/end work until next Iris release to fix shadow matrices
 //#define LPV_NOSHADOW_HACK
 
-#if defined LPV_ENABLED && defined IRIS_FEATURE_CUSTOM_IMAGES
-	#define IS_LPV_ENABLED
-#endif
+#define IS_LPV_ENABLED
 
 #ifdef LPV_ENABLED
 #endif
@@ -1406,12 +1402,8 @@ const vec3 aerochrome_color = mix(vec3(1.0, 0.0, 0.0), vec3(0.715, 0.303, 0.631)
 	#undef BEACON_FLOODFILL
 #endif
 
-#if defined RTGI && defined LPV_ENABLED && defined IS_LPV_ENABLED && defined IRIS_FEATURE_CUSTOM_IMAGES && defined MC_GL_ARB_shader_image_load_store && !defined PHOTONICS && !defined VIVECRAFT && !defined PLANET_CURVATURE
+#if defined OVERWORLD_SHADER && !defined AETHER_FLAG && !defined TWILIGHT_FOREST_FLAG
 	#define ECLIPSE_RTGI_WORLD
-	#ifdef RTGI_BLOCK_SHADOWS
-		#define ECLIPSE_RTGI_BLOCK_SHADOWS
-		#ifdef RTGI_SOFT_SHADOWS
-			#define ECLIPSE_RTGI_SOFT_SHADOWS
-		#endif
-	#endif
+	#define ECLIPSE_RTGI_BLOCK_SHADOWS
+	#define ECLIPSE_RTGI_SOFT_SHADOWS
 #endif

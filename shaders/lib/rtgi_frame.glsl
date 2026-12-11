@@ -1,10 +1,7 @@
-#ifdef RTGI
-	// Iris recognizes a boolean option through its explicit #ifdef
-	// when allocating the images and buffers in shaders.properties.
-	#if defined IRIS_FEATURE_CUSTOM_IMAGES && !defined VIVECRAFT
-		#define ECLIPSE_RTGI_ACTIVE
-	#endif
+#if defined VIVECRAFT
+	#error The ray tracing pipeline requires one camera history per frame.
 #endif
+#define ECLIPSE_RTGI_ACTIVE
 
 #ifdef ECLIPSE_RTGI_ACTIVE
 
