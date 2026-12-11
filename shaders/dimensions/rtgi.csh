@@ -81,15 +81,17 @@ struct RtgiHistoryFootprint {
 	float depth;
 };
 
-float rtgiHistorySurface(ivec2 tile, bool evenFrame, vec3 normal, RtgiHistoryFootprint footprint, out vec4 geometry) {
+float rtgiHistorySurface(ivec2 tile, bool evenFrame, vec3 normal, RtgiHistoryFootprint footprint,
+	float supportRadius, bool strict, out vec4 geometry) {
 	geometry = evenFrame ? imageLoad(rtgiSurface1, tile) : imageLoad(rtgiSurface0, tile);
 	if (geometry.w <= 0.0 || abs(geometry.w - footprint.depth) > 0.10 + footprint.depth * 0.16) return 0.0;
 	vec2 offset = vec2(rtgiTilePixel(tile, rtgiPreviousRenderSize)) + 0.5 - footprint.pixel;
-	float plane = 1.0 - rtgiDepthError(footprint.depth, geometry.w, footprint.slope, offset)
-		/ rtgiDepthTolerance(footprint.depth);
+	float tolerance = rtgiDepthTolerance(footprint.depth);
+	if (strict) tolerance = min(tolerance, 0.025 + footprint.depth * 0.006);
+	float plane = 1.0 - rtgiDepthError(footprint.depth, geometry.w, footprint.slope, offset) / tolerance;
 	float alignment = dot(rtgiDecodeNormal(geometry.xy), normal);
-	if (plane <= 0.0 || alignment < 0.85) return 0.0;
-	vec2 tent = max(1.0 - abs(offset) / float(rtgiSampleStride()), 0.0);
+	if (plane <= 0.0 || alignment < (strict ? 0.94 : 0.85)) return 0.0;
+	vec2 tent = max(1.0 - abs(offset) / supportRadius, 0.0);
 	return plane * plane * alignment * tent.x * tent.y;
 }
 
@@ -117,7 +119,8 @@ bool rtgiReproject(
 }
 
 vec4 rtgiGatherHistory(RtgiHistoryFootprint footprint, ivec2 tileSize, bool evenFrame, vec3 normal, bool samplesWorldSky,
-	bool sourceLighting, out ivec2 nearestTile, out float nearestWeight, out float count, out vec3 moments) {
+	bool sourceLighting, bool moving, out ivec2 nearestTile, out float nearestWeight,
+	out float coverage, out float count, out vec3 moments) {
 	int stride = rtgiSampleStride();
 	ivec2 base = ivec2(floor((footprint.pixel - (float(stride / 2) + 0.5)) / float(stride)));
 	vec4 lighting = vec4(0.0);
@@ -132,7 +135,7 @@ vec4 rtgiGatherHistory(RtgiHistoryFootprint footprint, ivec2 tileSize, bool even
 			ivec2 tile = base + ivec2(x, y);
 			if (!rtgiContains(tile, tileSize)) continue;
 			vec4 geometry;
-			float weight = rtgiHistorySurface(tile, evenFrame, normal, footprint, geometry);
+			float weight = rtgiHistorySurface(tile, evenFrame, normal, footprint, float(stride), moving, geometry);
 			if (weight <= 0.0) continue;
 			if (!sourceLighting && (geometry.z < 0.0) != samplesWorldSky) continue;
 			if (weight > nearestWeight) {
@@ -149,9 +152,36 @@ vec4 rtgiGatherHistory(RtgiHistoryFootprint footprint, ivec2 tileSize, bool even
 			weightSum += weight;
 		}
 	}
-	count = count / max(1e-5, weightSum) * smoothstep(0.01, 0.30, weightSum);
-	moments /= max(1e-5, weightSum);
-	return lighting / max(1e-5, weightSum);
+	coverage = weightSum;
+	if (moving && weightSum < 0.06) {
+		// A shifting tile lattice can miss a thin surface in the bilinear
+		// footprint. Look one tile farther with the stricter plane test.
+		float bestWeight = 0.1;
+		float bestCount = 0.0;
+		ivec2 bestTile = base;
+		for (int y = -1; y <= 2; ++y) {
+			for (int x = -1; x <= 2; ++x) {
+				if (x >= 0 && x <= 1 && y >= 0 && y <= 1) continue;
+				ivec2 tile = base + ivec2(x, y);
+				if (!rtgiContains(tile, tileSize)) continue;
+				vec4 geometry;
+				float weight = rtgiHistorySurface(tile, evenFrame, normal, footprint, float(stride) * 1.65, true, geometry);
+				if (weight <= bestWeight || (geometry.z < 0.0) != samplesWorldSky) continue;
+				bestWeight = weight;
+				bestTile = tile;
+				bestCount = abs(geometry.z);
+			}
+		}
+		if (bestCount > 0.0) {
+			count = min(bestCount, 3.0) * smoothstep(0.10, 0.30, bestWeight);
+			moments = imageLoad(rtgiHistory, rtgiDiffuseHistoryPixel(bestTile, !evenFrame, true, historySize)).xyz;
+			return imageLoad(rtgiHistory, rtgiDiffuseHistoryPixel(bestTile, !evenFrame, false, historySize));
+		}
+	}
+	float normalization = 1.0 / max(1e-5, weightSum);
+	count *= normalization * smoothstep(0.01, 0.30, weightSum);
+	moments *= normalization;
+	return lighting * normalization;
 }
 
 #ifdef ECLIPSE_RTGI_WORLD
@@ -192,7 +222,7 @@ vec4 rtgiVoxelScreenDirect(RtgiVoxelHit voxelHit, vec3 hitPosition, ivec2 render
 	ivec2 oldTile = ivec2(floor(previous.pixel / stride));
 	if (!rtgiContains(oldTile, tileSize)) return vec4(0.0);
 	vec4 oldGeometry;
-	float valid = rtgiHistorySurface(oldTile, evenFrame, candidate.flatNormal, previous, oldGeometry);
+	float valid = rtgiHistorySurface(oldTile, evenFrame, candidate.flatNormal, previous, stride, false, oldGeometry);
 	if (valid <= 0.0 || dot(rtgiDecodeNormal(oldGeometry.xy), voxelHit.normal) < 0.98) return vec4(0.0);
 	vec2 oldOffset = vec2(rtgiTilePixel(oldTile, rtgiPreviousRenderSize)) + 0.5 - previous.pixel;
 	float error = rtgiDepthError(previous.depth, oldGeometry.w, previous.slope, oldOffset);
@@ -427,13 +457,21 @@ void main() {
 	RtgiHistoryFootprint footprint;
 	bool useHistory = historyAvailable && rtgiReproject(surface, viewport, footprint);
 	float screenMotion = 0.0;
+	float motionInTiles = 0.0;
 	float historyWeight = 0.0;
+	float historyConfidence = 0.0;
 	if (useHistory) {
 		screenMotion = length(vec2(pixel) + 0.5 - jitter - footprint.pixel + rtgiPreviousJitter);
-		float historyCount;
+		motionInTiles = screenMotion / float(rtgiSampleStride());
+		float historyCount, coverage;
 		previousLighting = rtgiGatherHistory(footprint, tileSize, evenFrame, historyNormal, samplesWorldSky,
-			false, historyTile, historyWeight, historyCount, previousMoments);
-		sampleCount += min(historyCount, mix(31.0, 8.0, smoothstep(1.0, 12.0, screenMotion)));
+			false, motionInTiles > 0.35, historyTile, historyWeight, coverage, historyCount, previousMoments);
+		historyConfidence = smoothstep(0.16, 0.70, coverage);
+		// Diffuse world irradiance is view independent. Let a fully validated
+		// footprint retain history during camera movement.
+		float movingLimit = samplesWorldSky ? mix(7.0, 26.0, historyConfidence) : 8.0;
+		float historyLimit = mix(31.0, movingLimit, smoothstep(0.35, 3.0, motionInTiles));
+		sampleCount += min(historyCount, historyLimit);
 	}
 	bool reuse = rtgiSampleStride() >= 4 && samplesWorldSky && sampleCount > 10.0 && historyWeight > 0.46 && screenMotion < 1.25
 		&& (((tile.x >> 2) ^ (tile.y >> 2) ^ frameCounter) & 1) == 0;
@@ -523,7 +561,7 @@ void main() {
 			sampleDistance = hitDistance;
 			RtgiHistoryFootprint hitHistory;
 			if (historyAvailable && rtgiReproject(hit, viewport, hitHistory)) {
-				float unusedWeight, unusedCount;
+				float unusedWeight, unusedCoverage, unusedCount;
 				ivec2 sourceTile;
 				vec3 unusedMoments;
 				#ifdef ECLIPSE_RTGI_WORLD
@@ -532,7 +570,7 @@ void main() {
 					vec3 hitNormal = hit.worldNormal;
 				#endif
 				vec4 direct = rtgiGatherHistory(hitHistory, tileSize, evenFrame, hitNormal, false,
-					true, sourceTile, unusedWeight, unusedCount, unusedMoments);
+					true, false, sourceTile, unusedWeight, unusedCoverage, unusedCount, unusedMoments);
 				hasScreenLight = direct.a > 0.0;
 				if (hasScreenLight) {
 					sampleLighting.rgb = max(direct.rgb, vec3(0.0));
@@ -584,10 +622,12 @@ void main() {
 	vec3 moments = vec3(logLuma, logLuma * logLuma, min(sampleDistance * (1.0 / 16.0), 1.0));
 	// In motion, a dim observation after a stable bright history calls for
 	// quicker refresh. An isolated bright sample still uses the full history.
-	if (sampleCount > 4.0 && screenMotion > 1.0) {
+	if (sampleCount > 4.0 && motionInTiles > 0.35) {
 		float sigma = sqrt(max(previousMoments.y - previousMoments.x * previousMoments.x, 0.0));
 		float change = previousMoments.x - logLuma - 2.0 * sigma;
-		sampleCount = mix(sampleCount, 4.0, smoothstep(0.35, 1.0, change) * smoothstep(1.0, 5.0, screenMotion));
+		float rejection = smoothstep(0.35, 1.0, change) * smoothstep(0.35, 1.7, motionInTiles);
+		float minimumHistory = mix(4.0, 10.0, samplesWorldSky ? historyConfidence : 0.0);
+		sampleCount = mix(sampleCount, min(sampleCount, minimumHistory), rejection);
 	}
 	// Store traced sky coverage in the sign of the temporal sample count.
 	vec4 geometry = vec4(rtgiEncodeNormal(historyNormal), samplesWorldSky ? -sampleCount : sampleCount, -surface.viewPosition.z);

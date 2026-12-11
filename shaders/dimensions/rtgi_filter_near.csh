@@ -37,8 +37,9 @@ struct RtgiFilterGuide {
 	bool samplesWorldSky;
 };
 
-float rtgiFilterTap(RtgiFilterGuide guide, ivec2 tile, out vec4 light) {
+float rtgiFilterTap(RtgiFilterGuide guide, ivec2 tile, out vec4 light, out float historyConfidence) {
 	light = vec4(0.0);
+	historyConfidence = 0.0;
 	if (!rtgiContains(tile, guide.tileSize)) return 0.0;
 	vec4 geometry = rtgiFilterSurface(tile, guide.evenFrame);
 	if (geometry.w <= 0.0 || abs(geometry.w - guide.depth) > 0.10 + guide.depth * 0.16
@@ -49,6 +50,7 @@ float rtgiFilterTap(RtgiFilterGuide guide, ivec2 tile, out vec4 light) {
 	if (planeWeight <= 0.0 || normalWeight < 0.90) return 0.0;
 
 	light = rtgiFilterHistory(tile, guide.evenFrame);
+	historyConfidence = smoothstep(2.0, 10.0, abs(geometry.z));
 	return planeWeight * planeWeight * normalWeight;
 }
 
@@ -85,16 +87,26 @@ void main() {
 	float sampleCount = abs(surface.z);
 	const ivec2 offsets[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
 		ivec2(1, 1), ivec2(1, -1), ivec2(-1, 1), ivec2(-1, -1));
-	vec4 neighbors[8];
+	vec3 neighbors[8];
 	float weights[8];
 	float lumas[8];
 	vec3 topLuminance = vec3(0.0);
 	int accepted = 0;
+	float rebuildWeight = 1.0 - smoothstep(1.0, 7.0, sampleCount);
+	float contactTotal = 2.0 * center.a;
+	float contactWeight = 2.0;
 	for (int i = 0; i < 8; ++i) {
-		weights[i] = rtgiFilterTap(guide, tile + offsets[i], neighbors[i]) * (i < 4 ? 0.75 : 0.5);
-		float luma = rtgiLuminance(neighbors[i].rgb);
+		vec4 light;
+		float confidence;
+		float weight = rtgiFilterTap(guide, tile + offsets[i], light, confidence) * (i < 4 ? 0.75 : 0.5);
+		contactTotal += light.a * weight;
+		contactWeight += weight;
+		neighbors[i] = light.rgb;
+		// Newly revealed receivers borrow from stable neighbors on the same plane.
+		weights[i] = weight * (1.0 + rebuildWeight * confidence);
+		float luma = rtgiLuminance(light.rgb);
 		lumas[i] = luma;
-		if (weights[i] > 0.12) {
+		if (weight > 0.12) {
 			topLuminance = max(topLuminance, vec3(luma, min(luma, topLuminance.x), min(luma, topLuminance.y)));
 			++accepted;
 		}
@@ -105,31 +117,33 @@ void main() {
 	float limit = accepted >= 6 ? 2.0 * topLuminance.z + 0.025 : 65504.0;
 	float clipStrength = 1.0 - smoothstep(3.0, 14.0, sampleCount);
 	center.rgb *= mix(1.0, min(1.0, limit / max(rtgiLuminance(center.rgb), 1e-5)), clipStrength);
-	vec4 total = vec4(0.0);
+	vec3 total = vec3(0.0);
 	float totalWeight = 0.0;
 	for (int i = 0; i < 8; ++i) {
-		neighbors[i].rgb *= mix(1.0, min(1.0, limit / max(lumas[i], 1e-5)), clipStrength);
+		neighbors[i] *= mix(1.0, min(1.0, limit / max(lumas[i], 1e-5)), clipStrength);
 		total += neighbors[i] * weights[i];
 		totalWeight += weights[i];
 	}
 	// Contact only uses the local footprint.
-	float contact = (center.a * 2.0 + total.a) / (2.0 + totalWeight);
+	float contact = contactTotal / contactWeight;
 	float centerWeight = mix(1.0, 1.65, smoothstep(1.0, 20.0, sampleCount));
 	if (sampleCount < 10.0) {
 		// Wider support while history builds. A converged gradient can also have high variance.
 		int radius = sampleCount < 5.0 ? 4 : 3;
 		for (int i = 0; i < 8; ++i) {
 			vec4 light;
+			float confidence;
 			int spacing = i < 4 ? radius : radius - 1;
-			float weight = 0.55 * rtgiFilterTap(guide, tile + offsets[i] * spacing, light);
+			float weight = 0.55 * rtgiFilterTap(guide, tile + offsets[i] * spacing, light, confidence);
+			weight *= 1.0 + rebuildWeight * confidence;
 			light.rgb *= mix(1.0, min(1.0, limit / max(rtgiLuminance(light.rgb), 1e-5)), clipStrength);
-			total.rgb += light.rgb * weight;
+			total += light.rgb * weight;
 			totalWeight += weight;
 		}
 	}
 	// The trace has finished reading last frame's source lighting. Reuse
 	// this image until the opaque composite publishes the next frame's sources.
-	imageStore(rtgiLight, tile, vec4((total.rgb + center.rgb * centerWeight) / (totalWeight + centerWeight), contact));
+	imageStore(rtgiLight, tile, vec4((total + center.rgb * centerWeight) / (totalWeight + centerWeight), contact));
 }
 
 #else

@@ -256,28 +256,57 @@ vec3 rtgiFilterReflection(vec3 playerPosition, vec4 material, vec3 normal, float
   vec2 previous = (clip.xy / clip.w * 0.5 + 0.5) * viewport + rtgiPreviousJitter;
   if (any(lessThan(previous, vec2(0.5))) || any(greaterThan(previous, vec2(extent) - 0.5))) return currentReflection;
 
-  ivec2 historyPixel = ivec2(previous);
-  vec4 history = texelFetch(colortex12, historyPixel, 0);
   float tolerance = clamp(-view.z * 0.007, 0.04, 0.18);
   vec3 viewNormal = mat3(gbufferPreviousModelView) * normal;
   vec2 projectionScale = vec2(gbufferPreviousProjection[0].x, gbufferPreviousProjection[1].y);
   float incidence = dot(viewNormal, view.xyz) / -view.z;
-  float depthOffset = 0.0;
+  vec2 slope = vec2(0.0);
   if (abs(incidence) > 0.08) {
-    vec2 pixelOffset = vec2(historyPixel) + 0.5 - previous;
-    depthOffset = history.a * dot(2.0 * viewNormal.xy / (incidence * viewport * projectionScale), pixelOffset);
+    slope = 2.0 * viewNormal.xy / (incidence * viewport * projectionScale);
   }
-  float agreement = 1.0 - smoothstep(tolerance * 0.5, tolerance, abs(history.a + view.z + depthOffset));
-  if (history.a <= 0.0 || agreement <= 0.0) return currentReflection;
+
+  float motion = length(gl_FragCoord.xy - rtgiJitterPixels() - previous + rtgiPreviousJitter);
+  vec3 historyRadiance = vec3(0.0);
+  float agreement = 0.0;
+  if (motion > 1.0) {
+    // Gather across the reprojected pixel center to avoid a nearest-pixel
+    // history jump. Reject taps behind a different receiving surface.
+    vec2 lattice = previous - 0.5;
+    ivec2 base = ivec2(floor(lattice));
+    for (int y = 0; y < 2; ++y) {
+      for (int x = 0; x < 2; ++x) {
+        ivec2 pixel = base + ivec2(x, y);
+        if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, extent))) continue;
+        vec4 history = texelFetch(colortex12, pixel, 0);
+        if (history.a <= 0.0) continue;
+        vec2 offset = vec2(pixel) + 0.5 - previous;
+        vec2 tent = max(1.0 - abs(offset), 0.0);
+        float error = abs(history.a + view.z + history.a * dot(slope, offset));
+        float weight = (1.0 - smoothstep(tolerance * 0.5, tolerance, error)) * tent.x * tent.y;
+        historyRadiance += history.rgb * weight;
+        agreement += weight;
+      }
+    }
+    historyRadiance /= max(agreement, 1e-5);
+  } else {
+    ivec2 pixel = ivec2(previous);
+    vec4 history = texelFetch(colortex12, pixel, 0);
+    if (history.a <= 0.0) return currentReflection;
+    vec2 offset = vec2(pixel) + 0.5 - previous;
+    float error = abs(history.a + view.z + history.a * dot(slope, offset));
+    agreement = 1.0 - smoothstep(tolerance * 0.5, tolerance, error);
+    historyRadiance = history.rgb;
+  }
+  if (agreement < 0.01) return currentReflection;
 
   // Camera rotation changes the projection of a static reflection. Only
   // translation introduces specular parallax at a fixed receiving point.
   float travel = distance(cameraPosition, previousCameraPosition);
   float reuse = mix(0.94, 0.30, smoothstep(0.008, 0.23, travel)) * agreement;
-  vec3 discrepancy = abs(currentReflection - history.rgb);
+  vec3 discrepancy = abs(currentReflection - historyRadiance);
   if (max(discrepancy.r, max(discrepancy.g, discrepancy.b))
       < 0.004 + 0.06 * max(currentReflection.r, max(currentReflection.g, currentReflection.b))) {
-    return mix(currentReflection, history.rgb, reuse);
+    return mix(currentReflection, historyRadiance, reuse);
   }
 
   const ivec2 offsets[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
@@ -297,7 +326,7 @@ vec3 rtgiFilterReflection(vec3 playerPosition, vec4 material, vec3 normal, float
   }
 
   vec3 margin = vec3(0.004) + (hi - lo) * 0.20;
-  vec3 clampedHistory = clamp(history.rgb, max(lo - margin, 0.0), hi + margin);
+  vec3 clampedHistory = clamp(historyRadiance, max(lo - margin, 0.0), hi + margin);
   return mix(currentReflection, clampedHistory, reuse);
 }
 #endif
