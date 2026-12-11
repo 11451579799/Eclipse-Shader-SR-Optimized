@@ -115,7 +115,9 @@ void main() {
 	// Bound lone bright samples in the reconstruction. Relax the bound as
 	// repeated observations make a sample more reliable.
 	float limit = accepted >= 6 ? 2.0 * topLuminance.z + 0.025 : 65504.0;
-	float clipStrength = 1.0 - smoothstep(3.0, 14.0, sampleCount);
+	float rebuild = guide.samplesWorldSky ? rtgiRebuildWeight(sampleCount) : 0.0;
+	// With wider support, rare bright diffuse returns survive the local clamp.
+	float clipStrength = (1.0 - smoothstep(3.0, 14.0, sampleCount)) * (1.0 - 0.45 * rebuild);
 	center.rgb *= mix(1.0, min(1.0, limit / max(rtgiLuminance(center.rgb), 1e-5)), clipStrength);
 	vec3 total = vec3(0.0);
 	float totalWeight = 0.0;
@@ -127,15 +129,16 @@ void main() {
 	// Contact only uses the local footprint.
 	float contact = contactTotal / contactWeight;
 	float centerWeight = mix(1.0, 1.65, smoothstep(1.0, 20.0, sampleCount));
-	if (sampleCount < 10.0) {
-		// Wider support while history builds. A converged gradient can also have high variance.
-		int radius = sampleCount < 5.0 ? 4 : 3;
-		for (int i = 0; i < 8; ++i) {
+	if (rebuild > 0.0) {
+		// Accumulate continuous support on the receiving plane. The wide pass
+		// finishes this footprint vertically, and the 3×3 already covers ±1.
+		guide.tolerance = min(guide.tolerance, 0.035 + guide.depth * 0.007);
+		for (int x = -rtgiRebuildRadius; x <= rtgiRebuildRadius; ++x) {
+			if (abs(x) <= 1) continue;
 			vec4 light;
 			float confidence;
-			int spacing = i < 4 ? radius : radius - 1;
-			float weight = 0.55 * rtgiFilterTap(guide, tile + offsets[i] * spacing, light, confidence);
-			weight *= 1.0 + rebuildWeight * confidence;
+			float weight = rtgiFilterTap(guide, tile + ivec2(x, 0), light, confidence);
+			weight *= rtgiRebuildKernel[abs(x)] * rebuild * (1.0 + rebuildWeight * confidence);
 			light.rgb *= mix(1.0, min(1.0, limit / max(rtgiLuminance(light.rgb), 1e-5)), clipStrength);
 			total += light.rgb * weight;
 			totalWeight += weight;

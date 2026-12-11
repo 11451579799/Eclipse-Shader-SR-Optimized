@@ -28,6 +28,13 @@ float rtgiTemporalVariance(vec2 moments, float sampleCount) {
 	return max(moments.y - moments.x * moments.x, 0.0) / max(sampleCount, 1.0);
 }
 
+const int rtgiRebuildRadius = 8;
+const float rtgiRebuildKernel[9] = float[9](1.0, 0.97, 0.89, 0.78, 0.65, 0.53, 0.41, 0.30, 0.21);
+
+float rtgiRebuildWeight(float sampleCount) {
+	return 1.0 - smoothstep(4.0, 16.0, sampleCount);
+}
+
 #ifdef ECLIPSE_RTGI_SOFT_SHADOWS
 	vec4 rtgiUnpackDirect(uvec4 sampleData) {
 		return vec4(unpackHalf2x16(sampleData.x), unpackHalf2x16(sampleData.y));
