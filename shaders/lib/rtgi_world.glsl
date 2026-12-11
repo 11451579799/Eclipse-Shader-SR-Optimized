@@ -173,11 +173,8 @@
 		float freshness;
 		bool hasDirect = rtgiLoadFace(rtgiFaceKey(hit.voxel, hit.normal, hit.blockId), material, directLight, bounce, freshness);
 		if (!useCachedDirect || !hasDirect) directLight = rtgiDirectIrradiance(surface, hit.normal);
-		if (freshness < 1.0) {
-			float skylight = rtgiVoxelSkylight(material);
-			float openness = (pow(skylight, 15.0) * 2.0 + skylight * skylight) / 3.0;
-			directLight += rtgiSkyRadiance() * ((1.0 - freshness) * openness * (0.5 + 0.5 * hit.normal.y));
-		}
+		// The cached bounce includes sky sampled along unoccluded rays. A
+		// face's terrain skylight can stay high even under an opaque roof.
 		// Let the material absorb light at each relay. Bound feedback on
 		// near-white textures so the approximate cache cannot trap energy.
 		directRadiance = albedo * directLight;
@@ -189,7 +186,7 @@
 		return rtgiShadeVoxelHit(hit, surface, useCachedDirect, unusedDirect);
 	}
 
-	int rtgiWorldBounce(vec3 position, vec3 flatNormal, vec3 direction, float skylight, out vec4 lighting,
+	int rtgiWorldBounce(vec3 position, vec3 flatNormal, vec3 direction, float skylight, bool useCachedDirect, out vec4 lighting,
 		out RtgiVoxelHit hit, out vec3 transmission, out vec3 directRadiance, out float rangeWeight) {
 		lighting = vec4(0.0);
 		if (dot(flatNormal, direction) <= 0.0) return rtgiRayMiss;
@@ -208,7 +205,7 @@
 		}
 
 		lighting.a = 1.0 - smoothstep(0.10, 2.0, hit.distance);
-		lighting.rgb = transmission * rtgiShadeVoxelHit(hit, origin + direction * hit.distance, true, directRadiance);
+		lighting.rgb = transmission * rtgiShadeVoxelHit(hit, origin + direction * hit.distance, useCachedDirect, directRadiance);
 		if (hit.distance > nearRange)
 			rangeWeight = 1.0 - smoothstep(max(nearRange, maxDistance - 2.0), maxDistance, hit.distance);
 		lighting.rgb *= rangeWeight;
@@ -219,7 +216,7 @@
 		RtgiVoxelHit hit;
 		vec3 transmission, directRadiance;
 		float rangeWeight;
-		return rtgiWorldBounce(position, flatNormal, direction, skylight, lighting, hit, transmission, directRadiance, rangeWeight);
+		return rtgiWorldBounce(position, flatNormal, direction, skylight, true, lighting, hit, transmission, directRadiance, rangeWeight);
 	}
 
 	#if defined RTGI_REFLECTIONS && !defined ECLIPSE_RTGI_TRACE

@@ -1378,7 +1378,15 @@ void main() {
 			}
 		#endif
 
-		MinimumLightColor = MinimumLightColor + 0.7 * MinimumLightColor * dot(slopednormal, feetPlayerPos_normalized);
+		float floorFactor = 1.0 + 0.7 * dot(slopednormal, feetPlayerPos_normalized);
+		#if defined OVERWORLD_SHADER && defined ECLIPSE_RTGI_ACTIVE
+			if (rtgiReceiver) {
+				float skyFacing = clamp(0.5 + 0.5 * FlatNormals.y, 0.0, 1.0);
+				floorFactor = mix(0.45, 1.0, skyFacing * lightmap.y);
+				floorFactor = mix(floorFactor, 1.0, nightVision);
+			}
+		#endif
+		MinimumLightColor *= floorFactor;
 
 		// idk why this do
 		// this seems to be compensating view bobbing, but why not do this when calculating feetPlayerPos? hmmm

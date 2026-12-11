@@ -47,9 +47,11 @@ void main() {
 
 	// Wider, sparse support for low-light diffuse paths. Contact remains in
 	// the near filter so it stays attached to the receiving surface.
-	float centerLuma = dot(center.rgb, vec3(0.2126, 0.7152, 0.0722));
+	const vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
+	float centerLuma = dot(center.rgb, lumaWeights);
+	float centerConfidence = smoothstep(1.0, 12.0, abs(surface.z));
 	float centerWeight = mix(1.5, 3.5, smoothstep(0.04, 0.25, centerLuma));
-	centerWeight *= mix(0.5, 1.0, smoothstep(1.0, 12.0, abs(surface.z)));
+	centerWeight *= mix(0.5, 1.0, centerConfidence);
 	vec3 total = center.rgb * centerWeight;
 	float weightSum = centerWeight;
 	const ivec2 offsets[8] = ivec2[8](ivec2(4, 0), ivec2(-4, 0), ivec2(0, 4), ivec2(0, -4),
@@ -64,9 +66,14 @@ void main() {
 		float plane = 1.0 - rtgiDepthError(surface.w, geometry.w, slope, offset) / tolerance;
 		float alignment = dot(normal, rtgiDecodeNormal(geometry.xy));
 		if (plane <= 0.0 || alignment < 0.93) continue;
-		float historyConfidence = mix(0.5, 1.0, smoothstep(1.0, 12.0, abs(geometry.z)));
-		float weight = plane * plane * alignment * historyConfidence;
-		total += imageLoad(rtgiLight, tap).rgb * weight;
+		vec3 neighbor = imageLoad(rtgiLight, tap).rgb;
+		float neighborLuma = dot(neighbor, lumaWeights);
+		float neighborConfidence = smoothstep(1.0, 12.0, abs(geometry.z));
+		// Once both estimates settle, keep distant taps on the same side of a light gradient.
+		float contrast = abs(centerLuma - neighborLuma) / (0.004 + max(centerLuma, neighborLuma));
+		float rangeWeight = 1.0 - min(centerConfidence, neighborConfidence) * smoothstep(0.20, 0.75, contrast);
+		float weight = plane * plane * alignment * mix(0.5, 1.0, neighborConfidence) * rangeWeight;
+		total += neighbor * weight;
 		weightSum += weight;
 	}
 	imageStore(rtgiDenoised, tile, vec4(total / weightSum, center.a));

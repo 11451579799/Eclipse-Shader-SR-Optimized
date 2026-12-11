@@ -325,6 +325,14 @@ void main() {
 		col *= blackbody(WHITE_BALANCE);
 	#endif
 
+	#ifdef AUTO_EXPOSURE
+		// Scale linear RGB together around a luminance pivot before the tone mapper.
+		float exposedLuma = max(luma(col), 0.0);
+		const float contrastPivot = 0.55;
+		float contrastResponse = (exposedLuma - contrastPivot) / (exposedLuma + contrastPivot);
+		col *= 1.0 + exposureContrastSSBO * contrastResponse;
+	#endif
+
 	#ifndef USE_ACES_COLORSPACE_APPROXIMATION
 		col = LinearTosRGB(TONEMAP(col));
 	#else

@@ -72,4 +72,6 @@ layout(std430, binding = 4) buffer SSBO1 {
     float exposureSSBO;
 
     vec2 rodExposureDepthSSBO;
+
+    float exposureContrastSSBO;
 };

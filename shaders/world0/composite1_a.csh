@@ -116,8 +116,8 @@ void main() {
 		float robust = min(1.0, limit / max(centerLuma, 1e-5));
 		center.rgb *= mix(robust, 1.0, 0.55 * smoothstep(4.0, 20.0, sampleCount));
 	}
-	if (sampleCount < 10.0 || variance > max(1e-6, 0.045 * meanLuma * meanLuma)) {
-		// Wider support in the same pass, with eight taps at two radii.
+	if (sampleCount < 10.0) {
+		// Wider support while history builds. A converged gradient can also have high variance.
 		int radius = sampleCount < 5.0 ? 4 : 3;
 		for (int y = -1; y <= 1; ++y) {
 			for (int x = -1; x <= 1; ++x) {

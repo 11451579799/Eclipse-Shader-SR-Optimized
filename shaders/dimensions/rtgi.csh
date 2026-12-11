@@ -177,11 +177,11 @@ vec4 rtgiVoxelScreenDirect(RtgiVoxelHit voxelHit, vec3 hitPosition, ivec2 render
 		|| any(notEqual(receiverVoxel, voxelHit.voxel)) || receiverId != voxelHit.blockId) return vec4(0.0);
 	vec3 separation = point - hitPosition;
 	if (abs(dot(separation, voxelHit.normal)) > 0.06 || length(separation) > 0.35) return vec4(0.0);
-	// colortex8 stores (F0, flat-normal Y) in y and (emission, AO) in w.
+	// The previous source already includes LabPBR emission from this face.
+	// Known block emitters are handled separately by the local-light pass.
 	vec4 materialData = texelFetch(colortex8, pixel, 0);
 	float f0 = decodeVec2(materialData.y).x;
-	float emission = decodeVec2(materialData.w).x;
-	if (f0 > 229.5 / 255.0 || (emission > 0.5 / 255.0 && emission < 254.5 / 255.0)) return vec4(0.0);
+	if (f0 > 229.5 / 255.0) return vec4(0.0);
 	RtgiHistoryFootprint previous;
 	if (!rtgiReproject(candidate, viewport, previous)) return vec4(0.0);
 	ivec2 oldTile = ivec2(floor(previous.pixel / stride));
@@ -480,6 +480,7 @@ void main() {
 	#endif
 	vec4 sampleLighting = vec4(0.0);
 	bool needsScreen = true;
+	bool sampledSurfaceLight = false;
 	#ifdef ECLIPSE_RTGI_WORLD
 		if (samplesWorldSky) {
 			// A shading normal can send a sample below the actual block face.
@@ -489,11 +490,15 @@ void main() {
 			RtgiVoxelHit voxelHit;
 			vec3 transmission, voxelDirect;
 			float rangeWeight;
-			int worldResult = rtgiWorldBounce(position, surface.flatNormal, direction, surface.skylight,
+			// Evaluate direct light where the ray lands. The face average
+			// smears narrow sunlit strips into the adjacent shadow.
+			int worldResult = rtgiWorldBounce(position, surface.flatNormal, direction, surface.skylight, false,
 				sampleLighting, voxelHit, transmission, voxelDirect, rangeWeight);
 			needsScreen = worldResult == rtgiRayUnknown;
-			if (worldResult == rtgiRayHit && historyAvailable
-				&& max(voxelDirect.r, max(voxelDirect.g, voxelDirect.b)) >= 0.7) {
+			sampledSurfaceLight = worldResult == rtgiRayHit && !rtgiSolidEmitter(voxelHit.blockId);
+			// Dim diffuse sources often carry the strongest color in a shadow.
+			// The screen lookup validates the hit face and history itself.
+			if (sampledSurfaceLight && historyAvailable) {
 				vec3 hitPosition = position + surface.flatNormal * rtgiRayBias + direction * voxelHit.distance;
 				vec4 screenDirect = rtgiVoxelScreenDirect(voxelHit, hitPosition, renderSize, tileSize, viewport, jitter, evenFrame);
 				sampleLighting.rgb += transmission * rangeWeight * (screenDirect.rgb - voxelDirect) * screenDirect.a;
@@ -516,18 +521,26 @@ void main() {
 				vec4 direct = rtgiGatherHistory(hitHistory, tileSize, evenFrame, hitNormal, false,
 					true, historyTile, unusedWeight, unusedCount);
 				hasScreenLight = direct.a > 0.0;
-				if (hasScreenLight) sampleLighting.rgb = max(direct.rgb, vec3(0.0));
+				if (hasScreenLight) {
+					sampleLighting.rgb = max(direct.rgb, vec3(0.0));
+					sampledSurfaceLight = true;
+				}
 			}
 		}
 		#ifdef ECLIPSE_RTGI_WORLD
 			if (!hasScreenLight && !samplesWorldSky) {
 				vec4 fallback;
-				rtgiWorldBounce(position, surface.flatNormal, direction, 0.0, fallback);
+				sampledSurfaceLight = rtgiWorldBounce(position, surface.flatNormal, direction, 0.0, fallback) == rtgiRayHit;
 				sampleLighting.rgb = fallback.rgb;
 				sampleLighting.a = max(sampleLighting.a, fallback.a);
 			}
 		#endif
 	}
+
+	// Give the visible diffuse return more weight without amplifying sky misses
+	// or feeding the gain back into subsequent world-cache bounces.
+	const float diffuseReturnGain = 2.5;
+	if (sampledSurfaceLight) sampleLighting.rgb *= diffuseReturnGain;
 
 	// Reweight both light and contact coverage for the mixture, bounding the latter.
 	if (guidedProposal) {
@@ -547,7 +560,9 @@ void main() {
 				// Both terms estimate the same incoming light.
 				float cacheWeight = 0.5 * freshness * (1.0 - smoothstep(1.0, 5.0, sampleCount))
 					* (1.0 - smoothstep(0.25, 0.75, surface.skylight));
-				sampleLighting.rgb = mix(sampleLighting.rgb, cachedBounce, cacheWeight);
+				// The cache also includes sky, so only scale its contribution in closed rooms.
+				float cacheGain = mix(diffuseReturnGain, 1.0, smoothstep(0.0, 0.35, surface.skylight));
+				sampleLighting.rgb = mix(sampleLighting.rgb, cachedBounce * cacheGain, cacheWeight);
 			}
 		}
 	#endif
