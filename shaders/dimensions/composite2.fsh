@@ -329,6 +329,35 @@ vec3 rtgiFilterReflection(vec3 playerPosition, vec4 material, vec3 normal, float
   vec3 clampedHistory = clamp(historyRadiance, max(lo - margin, 0.0), hi + margin);
   return mix(currentReflection, clampedHistory, reuse);
 }
+
+vec3 rtgiLimitRoughReflection(vec3 reflection, vec3 diffuse, vec4 material, vec3 normal, float depth, float strength) {
+  const vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
+  float incident = dot(reflection, luminance);
+  float floorLimit = 0.045 + 2.0 * dot(diffuse, luminance);
+  if (incident <= floorLimit) return reflection;
+
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  ivec2 extent = rtgiRenderSize();
+  const ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+  vec2 brightest = vec2(0.0);
+  int support = 0;
+  for (int i = 0; i < offsets.length(); ++i) {
+    ivec2 tap = pixel + offsets[i];
+    if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, extent))) continue;
+    vec4 neighbor = texelFetch(colortex8, tap, 0);
+    if (any(greaterThan(abs(neighbor.zw - material.zw), vec2(0.22, 0.035)))
+        || dot(normal, decode(neighbor.xy)) < 0.85) continue;
+    float z = texelFetch(depthtex1, tap, 0).r * 2.0 - 1.0;
+    vec2 zw = gbufferProjectionInverse[2].zw * z + gbufferProjectionInverse[3].zw;
+    if (abs(-zw.x / zw.y - depth) > max(0.12, depth * 0.02)) continue;
+    float value = dot(texelFetch(colortex0, tap, 0).rgb, luminance);
+    brightest = max(brightest, vec2(value, min(value, brightest.x)));
+    ++support;
+  }
+  // A single bright tap is not enough to support a bright rough lobe.
+  float limit = support >= 2 ? max(floorLimit, 1.8 * brightest.y) : 2.0 * floorLimit;
+  return reflection * mix(1.0, min(1.0, limit / incident), strength);
+}
 #endif
 
 vec3 toLinear(vec3 sRGB){
@@ -629,6 +658,14 @@ void main() {
         if (historyReceiver) {
           if (currentFrame.a > 0.5) {
             denoisedReflections = rtgiFilterReflection(playerPos, stuff, normal, -viewPos.z, currentFrame.rgb);
+          }
+          if (!isMetal && roughness > 0.08) {
+            // At distance the fallback mostly relies on screen-space hits.
+            // Keep the filter out of nearby materials and narrow mirror lobes.
+            float filterStrength = smoothstep(0.08, 0.14, roughness) * smoothstep(32.0, 48.0, length(playerPos));
+            if (filterStrength > 0.0) {
+              denoisedReflections = rtgiLimitRoughReflection(denoisedReflections, FINAL_COLOR, stuff, normal, -viewPos.z, filterStrength);
+            }
           }
           gl_FragData[0].rgb = denoisedReflections;
         }

@@ -426,35 +426,38 @@ float GetCloudShadow(vec3 playerPos, vec3 sunVector){
 	float totalShadow = getPlanetShadow(playerPos, sunVector);
 	
 	vec3 startPosition = playerPos;
-	vec3 startOffset = sunVector / abs(sunVector.y);
+	vec3 startOffset = sunVector / max(abs(sunVector.y), 0.01);
 	
 	#if CLOUD_SHADOW_AMOUNT > 0 && defined VOLUMETRIC_CLOUDS
-		float cloudShadows = 0.0;
+		// Transmittances multiply across layers. Accumulate their optical depths
+		// separately so overlapping wisps do not create near-opaque shadows.
+		float cloudDepth = 0.0;
 
 		#ifdef CloudLayer0
 			startPosition = playerPos + startOffset * max((CloudLayer0_height + 20.0) - playerPos.y, 0.0);
-			cloudShadows = getCloudShape(SMALLCUMULUS_LAYER, 0, startPosition, CloudLayer0_height, CloudLayer0_height + CloudLayer0_tallness/CloudLayer0_scale)*(getRainDensity(SC_smallCumulus.y));
+			float smallCumulus = getCloudShape(SMALLCUMULUS_LAYER, 0, startPosition, CloudLayer0_height, CloudLayer0_height + CloudLayer0_tallness/CloudLayer0_scale) * getRainDensity(SC_smallCumulus.y);
+			cloudDepth += smallCumulus * smallCumulus;
 		#endif
 		#ifdef CloudLayer1
 			startPosition = playerPos + startOffset * max((CloudLayer1_height + 30.0) - playerPos.y, 0.0);
-			cloudShadows += getCloudShape(LARGECUMULUS_LAYER, 0, startPosition, CloudLayer1_height, CloudLayer1_height + CloudLayer1_tallness/CloudLayer1_scale)*(getRainDensity(SC_largeCumulus.y));
+			float largeCumulus = getCloudShape(LARGECUMULUS_LAYER, 0, startPosition, CloudLayer1_height, CloudLayer1_height + CloudLayer1_tallness/CloudLayer1_scale) * getRainDensity(SC_largeCumulus.y);
+			cloudDepth += largeCumulus * largeCumulus;
 		#endif
 		#ifdef CloudLayer2
 			startPosition = playerPos + startOffset * max(CloudLayer2_height - playerPos.y, 0.0);
-			cloudShadows += getCloudShape(ALTOSTRATUS_LAYER, 0, startPosition, CloudLayer2_height, CloudLayer2_height + 5.0)*SC_altostratus.y * (1.0-abs(sunVector.y));
+			float altostratus = getCloudShape(ALTOSTRATUS_LAYER, 0, startPosition, CloudLayer2_height, CloudLayer2_height + 5.0) * SC_altostratus.y * (1.0 - abs(sunVector.y));
+			cloudDepth += altostratus * altostratus;
 		#endif
 		#if CUMULONIMBUS > 0
 			float distanceFactor = clamp(degrees(acos(dot(vec3(0.0, 1.0, 0.0), sunVector))), 45.0, 90.0) - 45.0;
 			
 			startPosition = playerPos + sunVector * mix(7000, 18000, distanceFactor/45.0);
-			cloudShadows += getCumulonimbusShape(0, startPosition, 600, 4600 + startPosition.y).x;
+			float cumulonimbus = getCumulonimbusShape(0, startPosition, 600, 4600 + startPosition.y).x;
+			cloudDepth += cumulonimbus * cumulonimbus;
 		#endif
 
-		cloudShadows *= float(CLOUD_SHADOW_AMOUNT)/100.0;
-
-		#if defined CloudLayer0 || defined CloudLayer1 || defined CloudLayer2 || CUMULONIMBUS > 0
-			totalShadow *= exp((cloudShadows*cloudShadows) * -200.0);
-		#endif
+		float shadowAmount = float(CLOUD_SHADOW_AMOUNT) * 0.01;
+		totalShadow *= exp(-120.0 * cloudDepth * shadowAmount * shadowAmount);
 	#endif
 
 	return totalShadow;
